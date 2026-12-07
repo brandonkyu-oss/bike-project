@@ -248,8 +248,9 @@ simulate_arrivals <- function(rates, start_time, end_time) {
     stop("Rates must be finite and nonnegative")
   }
   
-  rates <- rates %>%
-    mutate(rate = replace_na(rate, 0))
+  if (anyNA(rates$rate)) {
+    stop("Missing rates must be imputed before simulation")
+  }
   
   arrivals <- tibble(
     origin = character(),
@@ -331,4 +332,123 @@ simulate_arrivals <- function(rates, start_time, end_time) {
     arrange(arrival_time)
   
   return(arrivals)
+}
+
+fill_missing_rates <- function(rates) {
+  
+  overall_mean <- mean(rates$rate, na.rm = TRUE)
+  
+  if (!is.finite(overall_mean)) {
+    stop("No known rates available")
+  }
+  
+  rates <- rates %>%
+    group_by(origin, destination) %>%
+    mutate(
+      rate = if_else(
+        is.na(rate),
+        mean(rate, na.rm = TRUE),
+        rate
+      )
+    ) %>%
+    ungroup() %>%
+    mutate(
+      rate = replace_na(rate, overall_mean)
+    )
+  
+  return(rates)
+}
+
+even_placement <- function(stations, fleet_size) {
+  
+  stations <- sort(unique(as.character(stations)))
+  n <- length(stations)
+  
+  bikes <- rep(fleet_size %/% n, n)
+  remainder <- fleet_size %% n
+  
+  if (remainder > 0) {
+    bikes[seq_len(remainder)] <-
+      bikes[seq_len(remainder)] + 1
+  }
+  
+  names(bikes) <- stations
+  
+  return(bikes)
+}
+
+demand_placement <- function(rates, fleet_size) {
+  
+  stations <- sort(unique(c(
+    rates$origin,
+    rates$destination
+  )))
+  
+  demand <- sapply(stations, function(s) {
+    sum(rates$rate[rates$origin == s])
+  })
+  
+  if (sum(demand) == 0) {
+    return(even_placement(stations, fleet_size))
+  }
+  
+  exact <- fleet_size * demand / sum(demand)
+  bikes <- floor(exact)
+  
+  remainder <- fleet_size - sum(bikes)
+  
+  if (remainder > 0) {
+    
+    indices <- order(
+      exact - bikes,
+      decreasing = TRUE
+    )[seq_len(remainder)]
+    
+    bikes[indices] <- bikes[indices] + 1
+  }
+  
+  names(bikes) <- stations
+  
+  return(bikes)
+}
+
+evaluate_placement <- function(requests, placement) {
+  
+  inventory <- placement
+  served <- 0
+  unserved <- 0
+  
+  requests <- requests %>%
+    arrange(arrival_time)
+  
+  for (i in seq_len(nrow(requests))) {
+    
+    s <- as.character(requests$origin[i])
+    t <- as.character(requests$destination[i])
+    
+    if (!all(c(s, t) %in% names(inventory))) {
+      stop("Unknown station")
+    }
+    
+    if (inventory[s] > 0) {
+      
+      inventory[s] <- inventory[s] - 1
+      inventory[t] <- inventory[t] + 1
+      
+      served <- served + 1
+      
+    } else {
+      
+      unserved <- unserved + 1
+    }
+    
+    stopifnot(all(inventory >= 0))
+    stopifnot(sum(inventory) == sum(placement))
+  }
+  
+  return(list(
+    served = served,
+    unserved = unserved,
+    final_inventory = inventory
+  ))
 }
